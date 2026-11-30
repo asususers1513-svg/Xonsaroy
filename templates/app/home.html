@@ -245,10 +245,9 @@
             if (!canvas || typeof window.L === 'undefined') return;
 
             const map = window.L.map(canvas, { scrollWheelZoom: false }).setView([41.311081, 69.240562], 11);
-            window.L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+            window.L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
                 maxZoom: 19,
-                subdomains: 'abcd',
-                attribution: '&copy; OpenStreetMap &copy; CARTO'
+                attribution: 'Tiles &copy; Esri'
             }).addTo(map);
 
             const colors = ['#5c4683', '#e15d44', '#2f9e74', '#3977b7', '#d49a28', '#a64d79'];
