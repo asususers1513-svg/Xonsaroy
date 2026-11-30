@@ -222,7 +222,7 @@
         <div class="projects-map-layout">
             <div id="projects-map-canvas" class="projects-map-canvas" aria-label="Xon Saroy loyihalari xaritasi"></div>
             <div class="projects-map-list">
-                {% for home in homes %}
+                {% for home in projects %}
                     {% if home.latitude and home.longitude %}
                         <button type="button"
                                 class="projects-map-item"
@@ -253,8 +253,8 @@
             const colors = ['#5c4683', '#e15d44', '#2f9e74', '#3977b7', '#d49a28', '#a64d79'];
             const bounds = [];
             document.querySelectorAll('.projects-map-item').forEach((item, index) => {
-                const lat = Number(item.dataset.lat);
-                const lng = Number(item.dataset.lng);
+                const lat = Number(String(item.dataset.lat || '').replace(',', '.'));
+                const lng = Number(String(item.dataset.lng || '').replace(',', '.'));
                 if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
                 const color = colors[index % colors.length];
                 item.querySelector('.projects-map-marker').style.background = color;
