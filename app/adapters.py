@@ -5,15 +5,19 @@ logger = logging.getLogger(__name__)
 
 class DebugSocialAccountAdapter(DefaultSocialAccountAdapter):
     def on_authentication_error(self, request, provider, error=None, exception=None, extra_context=None):
-        print(f"\n==================== ALLAUTH AUTHENTICATION ERROR ====================")
-        print(f"Provider: {provider}")
-        print(f"Error: {error}")
-        print(f"Exception: {repr(exception)}")
+        logger.warning(
+            "Allauth authentication error (provider=%s, error=%s, exception=%r)",
+            provider,
+            error,
+            exception,
+        )
         if hasattr(exception, 'response') and exception.response is not None:
             try:
-                print(f"Exception Response Status: {exception.response.status_code}")
-                print(f"Exception Response Body: {exception.response.text}")
+                logger.debug(
+                    "Allauth error response (status=%s): %s",
+                    exception.response.status_code,
+                    exception.response.text,
+                )
             except Exception as e:
-                print(f"Could not read response: {e}")
-        print(f"=======================================================================\n")
+                logger.debug("Could not read allauth error response: %s", e)
         super().on_authentication_error(request, provider, error, exception, extra_context)

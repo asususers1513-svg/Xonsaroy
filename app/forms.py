@@ -25,6 +25,14 @@ class UserRegisterForm(UserCreationForm):
 		for field in self.fields.values():
 			field.widget.attrs.update({'class': 'w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none transition'})
 
+	def clean_email(self):
+		email = (self.cleaned_data.get('email') or '').strip().lower()
+		if not email:
+			raise forms.ValidationError('Elektron pochta manzilini kiriting.')
+		if User.objects.filter(email__iexact=email).exists():
+			raise forms.ValidationError('Bu elektron pochta allaqachon ro‘yxatdan o‘tgan.')
+		return email
+
 
 class UserProfileForm(forms.ModelForm):
 	class Meta:
@@ -116,10 +124,7 @@ class PasswordResetRequestForm(forms.Form):
 	)
 
 	def clean_email(self):
-		email = self.cleaned_data.get('email', '').strip().lower()
-		if not User.objects.filter(email__iexact=email, is_active=True).exists():
-			raise forms.ValidationError('Ushbu elektron pochta manziliga ega faol foydalanuvchi topilmadi.')
-		return email
+		return self.cleaned_data.get('email', '').strip().lower()
 
 
 class PasswordResetConfirmForm(forms.Form):
@@ -165,6 +170,9 @@ class PasswordResetConfirmForm(forms.Form):
 		code = self.cleaned_data.get('code', '').replace(' ', '').replace('-', '').strip()
 		if not code.isdigit() or len(code) != 6:
 			raise forms.ValidationError('Tasdiqlash kodi aynan 6 xonali raqamdan iborat bo‘lishi kerak.')
+
+		if not self.user:
+			raise forms.ValidationError('Kiritilgan 6 xonali tasdiqlash kodi noto‘g‘ri.')
 
 		reset_code = PasswordResetCode.objects.filter(
 			user=self.user,

@@ -1230,14 +1230,26 @@ class TelegramBot:
 
         pct_display = f'{pct:g}' if isinstance(pct, float) else str(pct)
         text = self.t(chat_id, 'calc_period_prompt', price=fmt_sum(price), pct=pct_display, down_sum=fmt_sum(down_sum))
+        lang = self.get_lang(chat_id)
+        if lang == 'ru':
+            p_labels = [('12 мес. (1 год)', 'calc_per_12'), ('24 мес. (2 года)', 'calc_per_24'),
+                        ('36 мес. (3 года)', 'calc_per_36'), ('48 мес. (4 года)', 'calc_per_48')]
+            back_lbl = '⬅️ Изменить первоначальный взнос'
+        elif lang == 'en':
+            p_labels = [('12 mos (1 yr)', 'calc_per_12'), ('24 mos (2 yrs)', 'calc_per_24'),
+                        ('36 mos (3 yrs)', 'calc_per_36'), ('48 mos (4 yrs)', 'calc_per_48')]
+            back_lbl = '⬅️ Change down payment'
+        else:
+            p_labels = [('12 oy (1 yil)', 'calc_per_12'), ('24 oy (2 yil)', 'calc_per_24'),
+                        ('36 oy (3 yil)', 'calc_per_36'), ('48 oy (4 yil)', 'calc_per_48')]
+            back_lbl = "⬅️ Boshlang'ich to'lovni o'zgartirish"
         inline_kb = {
             'inline_keyboard': [
-                [{'text': '12 oy (1 yil)', 'callback_data': 'calc_per_12'},
-                 {'text': '24 oy (2 yil)', 'callback_data': 'calc_per_24'}],
-                [{'text': '36 oy (3 yil)', 'callback_data': 'calc_per_36'},
-                 {'text': '48 oy (4 yil)', 'callback_data': 'calc_per_48'}],
-                [{'text': "⬅️ Boshlang'ich to'lovni o'zgartirish" if self.get_lang(chat_id) == 'uz' else '⬅️ Изменить первоначальный взнос',
-                  'callback_data': f"calc_pr_{int(price)}"}]
+                [{'text': p_labels[0][0], 'callback_data': p_labels[0][1]},
+                 {'text': p_labels[1][0], 'callback_data': p_labels[1][1]}],
+                [{'text': p_labels[2][0], 'callback_data': p_labels[2][1]},
+                 {'text': p_labels[3][0], 'callback_data': p_labels[3][1]}],
+                [{'text': back_lbl, 'callback_data': f"calc_pr_{int(price)}"}]
             ]
         }
         self.send_message(chat_id, text, reply_markup=inline_kb)
@@ -1650,12 +1662,16 @@ class TelegramBot:
         text = "📬 <b>SO'NGGI 5 TA ARIZA:</b>\n━━━━━━━━━━━━━━━━━━━━\n\n"
         for idx, l in enumerate(leads, 1):
             st_icon = '🆕' if l.status == 'new' else ('🟡' if l.status == 'in_contact' else '✅')
+            safe_name = html.escape(str(l.name or ''))
+            safe_phone = html.escape(str(l.phone or ''))
+            safe_source = html.escape(str(l.get_source_display() or ''))
             text += (
-                f"{idx}. {st_icon} <b>{l.name}</b> — <code>{l.phone}</code>\n"
-                f"   Manba: {l.get_source_display()} | Vaqt: {l.created_at.strftime('%d.%m %H:%M')}\n"
+                f"{idx}. {st_icon} <b>{safe_name}</b> — <code>{safe_phone}</code>\n"
+                f"   Manba: {safe_source} | Vaqt: {l.created_at.strftime('%d.%m %H:%M')}\n"
             )
             if l.note:
-                text += f"   Izoh: {l.note[:60]}...\n"
+                note_preview = l.note[:60] + ('...' if len(l.note) > 60 else '')
+                text += f"   Izoh: {html.escape(note_preview)}\n"
             text += "\n"
 
         self.send_message(chat_id, text)
@@ -1766,39 +1782,49 @@ class TelegramBot:
                     return
                 # Text command routing
                 if text == '/start':
+                    self.user_states.pop(chat_id, None)
                     self.handle_start(chat_id, user)
 
                 elif text in ('/lang', '🌐 Tilni o\u2018zgartirish', '🌐 Сменить язык', '🌐 Change Language'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_lang_prompt(chat_id)
 
                 elif text in ('🏢 Xon Saroy nima?', '🏢 О компании Xon Saroy', '🏢 About Xon Saroy', '/about'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_about(chat_id)
 
                 elif text in ('🏗 Loyihalarimiz', '🏗 Наши проекты', '🏗 Our Projects', '/projects'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_projects(chat_id)
 
                 elif text in ('🔑 Xonadonlar va Narxlar', '🔑 Квартиры и цены', '🔑 Apartments & Prices', '/apartments'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_apartments_menu(chat_id)
 
                 elif text in ('🧮 To\u2018lov kalkulyatori', '🧮 Калькулятор рассрочки', '🧮 Payment Calculator', '/calc'):
                     self.handle_calc_start(chat_id)
 
                 elif text in ('📍 Sotuv ofislari', '📍 Офисы продаж', '📍 Sales Offices', '/offices'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_offices(chat_id)
 
                 elif text in ('🧱 Sifat va Materiallar', '🧱 Качество и материалы', '🧱 Quality & Materials', '/materials'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_materials(chat_id)
 
                 elif text in ('⭐ Mamnun mijozlar', '⭐ Отзывы клиентов', '⭐ Customer Reviews', '/reviews'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_reviews(chat_id)
 
                 elif text in ('📞 Konsultatsiya olish', '📞 Получить консультацию', '📞 Get Consultation', '/consult', '/contact'):
                     self.request_consultation_prompt(chat_id)
 
                 elif text in ('👤 Mening profilim', '👤 Мой профиль', '👤 My Profile', '/profile'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_profile(chat_id, user)
 
                 elif text in ('🌐 Veb-saytga o\u2018tish', '🌐 Перейти на сайт', '🌐 Visit Website', '/website'):
+                    self.user_states.pop(chat_id, None)
                     site_url = f"{settings.SITE_URL}/"
                     lang = self.get_lang(chat_id)
                     label = '🌐 Xon Saroy veb-saytini ochish' if lang == 'uz' else ('🌐 Открыть сайт Xon Saroy' if lang == 'ru' else '🌐 Open Xon Saroy website')
@@ -1806,14 +1832,16 @@ class TelegramBot:
                     self.send_message(chat_id, "Xon Saroy rasmiy veb-saytiga tashrif buyuring:", reply_markup=kb)
 
                 elif text in ('📊 Admin panel', '/admin'):
+                    self.user_states.pop(chat_id, None)
                     self.handle_admin_panel(chat_id)
 
                 elif text.startswith('/broadcast') and str(chat_id) == self.admin_chat_id:
+                    self.user_states.pop(chat_id, None)
                     broadcast_msg = text.replace('/broadcast', '').strip()
                     if broadcast_msg:
                         self.broadcast_message(
                             chat_id,
-                            f"📢 <b>XON SAROY YANGILIK:</b>\n\n{broadcast_msg}",
+                            f"📢 <b>XON SAROY YANGILIK:</b>\n\n{html.escape(broadcast_msg)}",
                         )
                     else:
                         self.send_message(chat_id, "Foydalanish: <code>/broadcast [xabar matni]</code>")
@@ -1824,6 +1852,7 @@ class TelegramBot:
                     self.send_message(chat_id, "Asosiy menyudasiz 👇", reply_markup=self.get_main_keyboard(chat_id))
 
                 elif text in ('❓ Botdan foydalanish', '❓ Инструкция бота', '❓ Bot guide', '/guide', '/help'):
+                    self.user_states.pop(chat_id, None)
                     self.send_message(chat_id, self.t(chat_id, 'guide_text'), reply_markup=self.get_main_keyboard(chat_id))
 
                 elif self.user_states.get(chat_id, {}).get('state') == 'calc_custom_amount':
@@ -1845,7 +1874,19 @@ class TelegramBot:
                         self.send_message(chat_id, self.t(chat_id, 'calc_down_invalid'))
 
                 elif self.user_states.get(chat_id, {}).get('state') == 'awaiting_contact':
-                    self.process_lead(chat_id, user, text, self.user_states.get(chat_id, {}).get('note', "Qo'lda kiritilgan telefon/xabar"))
+                    cleaned_phone = re.sub(r'[\s\-\(\)]', '', text)
+                    if re.fullmatch(r'\+?\d{9,15}', cleaned_phone):
+                        self.process_lead(chat_id, user, cleaned_phone, self.user_states.get(chat_id, {}).get('note', "Qo'lda kiritilgan telefon"))
+                    else:
+                        lang = self.get_lang(chat_id)
+                        err_msg = (
+                            "Iltimos, to'g'ri telefon raqamini kiriting (masalan: +998901234567) yoki «📱 Telefon raqamimni yuborish» tugmasini bosing."
+                            if lang == 'uz' else
+                            ("Пожалуйста, введите корректный номер телефона (например: +998901234567) или нажмите «📱 Отправить номер телефона»."
+                             if lang == 'ru' else
+                             "Please enter a valid phone number (e.g. +998901234567) or tap «📱 Share Phone Number».")
+                        )
+                        self.send_message(chat_id, err_msg, reply_markup=self.get_contact_keyboard(chat_id))
 
                 elif self.user_states.get(chat_id, {}).get('state') == 'admin_broadcast_input' and str(chat_id) == self.admin_chat_id:
                     self.broadcast_message(chat_id, f"📢 <b>XON SAROY:</b>\n\n{text}")

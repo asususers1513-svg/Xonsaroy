@@ -41,7 +41,10 @@
                         <small style="color:#777;font-weight:normal;">({{ request.user.get_role_display }})</small>
                     </span>
                     <a class="account-link" href="{% url 'profile' %}" id="profile-link">Profil</a>
-                    <a class="account-link" href="{% url 'logout' %}" style="color:#d9534f;font-weight:bold;" id="logout-link">Chiqish</a>
+                    <form method="post" action="{% url 'logout' %}" style="display:inline;">
+                        {% csrf_token %}
+                        <button type="submit" class="account-link" style="color:#d9534f;font-weight:bold;background:none;border:none;cursor:pointer;padding:0;font-family:inherit;font-size:inherit;" id="logout-link">Chiqish</button>
+                    </form>
                 </div>
             {% else %}
                 <a class="account-link" href="{% url 'login' %}" id="login-link">Kirish</a>

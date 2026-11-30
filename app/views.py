@@ -1,12 +1,14 @@
 import html
 import json
 import logging
+import math
 import os
 import secrets
 from datetime import timedelta
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.core.mail import EmailMultiAlternatives
 from django.core.exceptions import ImproperlyConfigured
 from django.contrib.auth.hashers import check_password, make_password
@@ -28,6 +30,53 @@ from .forms import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _get_client_ip(request):
+    xff = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    if xff:
+        return xff.split(',')[0].strip()
+    return request.META.get('REMOTE_ADDR', 'unknown')
+
+
+def _is_rate_limited(request, scope, limit, window_seconds):
+    ip = _get_client_ip(request)
+    key = f'rl:{scope}:{ip}'
+    count = cache.get(key, 0)
+    if count >= limit:
+        return True
+    if count == 0:
+        cache.set(key, 1, timeout=window_seconds)
+    else:
+        try:
+            cache.incr(key)
+        except ValueError:
+            cache.set(key, 1, timeout=window_seconds)
+    return False
+
+
+def _parse_int_param(val):
+    if not val:
+        return None
+    val = str(val).strip()
+    if not val.isascii() or not val.isdigit():
+        return None
+    try:
+        return int(val)
+    except ValueError:
+        return None
+
+
+def _parse_finite_float(val):
+    if not val:
+        return None
+    try:
+        num = float(val)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
 
 
 @csrf_exempt
@@ -101,6 +150,12 @@ def contact_submit(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Invalid request method.'}, status=405)
 
+    if _is_rate_limited(request, 'contact_submit', limit=5, window_seconds=600):
+        return JsonResponse({
+            'success': False,
+            'message': 'Juda ko‘p ariza yuborildi. Birozdan keyin qayta urinib ko‘ring.',
+        }, status=429)
+
     form = ContactRequestForm(request.POST)
     if not form.is_valid():
         errors = form.errors.get_json_data()
@@ -108,8 +163,15 @@ def contact_submit(request):
         return JsonResponse({'success': False, 'message': first_error}, status=400)
 
     cleaned = form.cleaned_data
-    telegram_id = str(cleaned.get('telegram_id') or '').strip()
-    telegram_username = str(cleaned.get('telegram_username') or '').strip()
+    raw_tg_id = str(cleaned.get('telegram_id') or '').strip()
+    req_user = getattr(request, 'user', None)
+    if req_user and req_user.is_authenticated and getattr(req_user, 'telegram_id', None):
+        telegram_id = str(req_user.telegram_id).strip()
+    elif raw_tg_id.isascii() and raw_tg_id.isdigit():
+        telegram_id = raw_tg_id
+    else:
+        telegram_id = ''
+    telegram_username = str(cleaned.get('telegram_username') or '').strip()[:64]
     recipient_chat = os.getenv('TELEGRAM_ADMIN_CHAT_ID', '').strip()
 
     text = (
@@ -147,7 +209,11 @@ def contact_submit(request):
 
 
 def home(request):
-	expire_pending_apartment_reservations()
+	if ApartmentReservation.objects.filter(
+		status=ApartmentReservation.Status.PENDING,
+		expires_at__lte=timezone.now(),
+	).exists():
+		expire_pending_apartment_reservations()
 	selected_status = request.GET.get('status', Home.Status.IN_PROGRESS)
 	selected_category = request.GET.get('category', 'all')
 	
@@ -170,56 +236,53 @@ def home(request):
 	if selected_status != 'all' and selected_status in Home.Status.values:
 		homes = homes.filter(status=selected_status)
 
-	if selected_category != 'all' and selected_category.isdigit():
-		homes = homes.filter(category_id=selected_category)
+	cat_id = _parse_int_param(selected_category) if selected_category != 'all' else None
+	if cat_id is not None:
+		homes = homes.filter(category_id=cat_id)
 
 	apartments = Apartment.objects.filter(is_active=True).select_related('project', 'project__category')
 
-	if selected_category != 'all' and selected_category.isdigit():
-		apartments = apartments.filter(project__category_id=selected_category)
+	if cat_id is not None:
+		apartments = apartments.filter(project__category_id=cat_id)
 
-	if filter_rooms and filter_rooms.isdigit():
-		room_count = int(filter_rooms)
+	room_count = _parse_int_param(filter_rooms)
+	if room_count is not None:
 		apartments = apartments.filter(rooms__gte=room_count) if room_count == 4 else apartments.filter(rooms=room_count)
 
 	if filter_availability in Apartment.Availability.values:
 		apartments = apartments.filter(availability=filter_availability)
 
-	if filter_floor and filter_floor.isdigit():
-		apartments = apartments.filter(floor=int(filter_floor))
+	floor_val = _parse_int_param(filter_floor)
+	if floor_val is not None:
+		apartments = apartments.filter(floor=floor_val)
 
-	if filter_project and filter_project.isdigit():
-		apartments = apartments.filter(project_id=int(filter_project))
+	project_val = _parse_int_param(filter_project)
+	if project_val is not None:
+		apartments = apartments.filter(project_id=project_val)
 
-	if filter_floor_min and filter_floor_min.isdigit():
-		apartments = apartments.filter(floor__gte=int(filter_floor_min))
+	floor_min_val = _parse_int_param(filter_floor_min)
+	if floor_min_val is not None:
+		apartments = apartments.filter(floor__gte=floor_min_val)
 
-	if filter_floor_max and filter_floor_max.isdigit():
-		apartments = apartments.filter(floor__lte=int(filter_floor_max))
+	floor_max_val = _parse_int_param(filter_floor_max)
+	if floor_max_val is not None:
+		apartments = apartments.filter(floor__lte=floor_max_val)
 
-	if filter_min_area:
-		try:
-			apartments = apartments.filter(area__gte=float(filter_min_area))
-		except ValueError:
-			pass
+	min_area_val = _parse_finite_float(filter_min_area)
+	if min_area_val is not None:
+		apartments = apartments.filter(area__gte=min_area_val)
 
-	if filter_max_area:
-		try:
-			apartments = apartments.filter(area__lte=float(filter_max_area))
-		except ValueError:
-			pass
+	max_area_val = _parse_finite_float(filter_max_area)
+	if max_area_val is not None:
+		apartments = apartments.filter(area__lte=max_area_val)
 
-	if filter_min_price:
-		try:
-			apartments = apartments.filter(price__gte=float(filter_min_price))
-		except ValueError:
-			pass
+	min_price_val = _parse_finite_float(filter_min_price)
+	if min_price_val is not None:
+		apartments = apartments.filter(price__gte=min_price_val)
 
-	if filter_max_price:
-		try:
-			apartments = apartments.filter(price__lte=float(filter_max_price))
-		except ValueError:
-			pass
+	max_price_val = _parse_finite_float(filter_max_price)
+	if max_price_val is not None:
+		apartments = apartments.filter(price__lte=max_price_val)
 	apartments = list(apartments)
 	for apartment in apartments:
 		apartment.display_title = apartment.project.name if apartment.project_id else 'Xonadon'
@@ -376,6 +439,12 @@ def release_apartment_reservation(reservation):
 
 @require_POST
 def apartment_reservation_request_view(request):
+	if _is_rate_limited(request, 'apt_reserve', limit=5, window_seconds=600):
+		return JsonResponse({
+			'success': False,
+			'message': 'Juda ko‘p urinish. Birozdan keyin qayta urinib ko‘ring.',
+		}, status=429)
+
 	form = ApartmentReservationRequestForm(request.POST)
 	if not form.is_valid():
 		return JsonResponse({
@@ -385,7 +454,11 @@ def apartment_reservation_request_view(request):
 
 	cleaned = form.cleaned_data
 	now = timezone.now()
-	expire_pending_apartment_reservations()
+	if ApartmentReservation.objects.filter(
+		status=ApartmentReservation.Status.PENDING,
+		expires_at__lte=now,
+	).exists():
+		expire_pending_apartment_reservations()
 	recent_requests = ApartmentReservation.objects.filter(
 		email__iexact=cleaned['email'],
 		created_at__gte=now - timedelta(minutes=10),
@@ -410,25 +483,14 @@ def apartment_reservation_request_view(request):
 		}, status=409)
 
 	code = f'{secrets.randbelow(900000) + 100000}'
-	with transaction.atomic():
-		claimed = Apartment.objects.filter(
-			pk=apartment.pk,
-			is_active=True,
-			availability=Apartment.Availability.AVAILABLE,
-		).update(availability=Apartment.Availability.RESERVED)
-		if not claimed:
-			return JsonResponse({
-				'success': False,
-				'message': 'Bu xonadon hozirgina band qilindi. Boshqa xonadon tanlang.',
-			}, status=409)
-		reservation = ApartmentReservation.objects.create(
-			apartment=apartment,
-			name=cleaned['name'],
-			email=cleaned['email'],
-			phone=cleaned['phone'],
-			code_hash=make_password(code),
-			expires_at=now + timedelta(minutes=10),
-		)
+	reservation = ApartmentReservation.objects.create(
+		apartment=apartment,
+		name=cleaned['name'],
+		email=cleaned['email'],
+		phone=cleaned['phone'],
+		code_hash=make_password(code),
+		expires_at=now + timedelta(minutes=10),
+	)
 
 	try:
 		email_sent = send_apartment_reservation_code_email(reservation, code)
@@ -436,9 +498,8 @@ def apartment_reservation_request_view(request):
 		logger.exception('Xonadon bron kodi email orqali yuborilmadi.')
 		email_sent = 0
 	if not email_sent:
-		with transaction.atomic():
-			reservation = ApartmentReservation.objects.select_for_update().get(pk=reservation.pk)
-			release_apartment_reservation(reservation)
+		reservation.status = ApartmentReservation.Status.EXPIRED
+		reservation.save(update_fields=['status'])
 		return JsonResponse({
 			'success': False,
 			'message': 'Tasdiqlash kodi emailingizga yuborilmadi. Email sozlamalarini tekshirib, qayta urinib ko‘ring.',
@@ -474,7 +535,8 @@ def apartment_reservation_confirm_view(request):
 				'message': 'Ushbu bron faol emas. Xonadonni qayta tanlang.',
 			}, status=409)
 		if reservation.expires_at <= timezone.now():
-			release_apartment_reservation(reservation)
+			reservation.status = ApartmentReservation.Status.EXPIRED
+			reservation.save(update_fields=['status'])
 			return JsonResponse({
 				'success': False,
 				'message': 'Kodning amal qilish muddati tugadi. Xonadonni qayta tanlang.',
@@ -482,18 +544,26 @@ def apartment_reservation_confirm_view(request):
 		if not check_password(form.cleaned_data['code'], reservation.code_hash):
 			reservation.attempts += 1
 			if reservation.attempts >= 5:
-				release_apartment_reservation(reservation)
+				reservation.status = ApartmentReservation.Status.EXPIRED
+				reservation.save(update_fields=['attempts', 'status'])
 			else:
 				reservation.save(update_fields=['attempts'])
 			return JsonResponse({
 				'success': False,
 				'message': 'Tasdiqlash kodi noto‘g‘ri. Kodni tekshirib qayta kiriting.',
 			}, status=400)
-		if reservation.apartment.availability != Apartment.Availability.RESERVED:
-			release_apartment_reservation(reservation)
+
+		claimed = Apartment.objects.filter(
+			pk=reservation.apartment_id,
+			is_active=True,
+			availability=Apartment.Availability.AVAILABLE,
+		).update(availability=Apartment.Availability.RESERVED)
+		if not claimed:
+			reservation.status = ApartmentReservation.Status.EXPIRED
+			reservation.save(update_fields=['status'])
 			return JsonResponse({
 				'success': False,
-				'message': 'Xonadonni bron qilib bo‘lmadi. Boshqa xonadon tanlang.',
+				'message': 'Xonadon allaqachon band qilingan. Boshqa xonadon tanlang.',
 			}, status=409)
 
 		reservation.status = ApartmentReservation.Status.CONFIRMED
@@ -547,6 +617,7 @@ def login_view(request):
 	return render(request, 'app/login.html', {'form': form})
 
 
+@require_POST
 def logout_view(request):
 	auth_logout(request)
 	messages.info(request, 'Tizimdan chiqdingiz.')
@@ -616,17 +687,14 @@ def send_password_reset_code_email(reset_code):
 
 
 def send_password_reset_code_telegram(reset_code):
-	chat_id = (
-		getattr(reset_code.user, 'telegram_id', None)
-		or os.getenv('TELEGRAM_ADMIN_CHAT_ID', '').strip()
-	)
+	chat_id = str(getattr(reset_code.user, 'telegram_id', None) or '').strip()
 	if not chat_id:
-		return False, 'Telegram chat ID topilmadi.'
+		return False, 'Foydalanuvchining Telegram ID raqami kiritilmagan.'
 
 	text = (
 		'🔐 <b>Xon Saroy — Parolni tiklash kodi</b>\n\n'
-		f'Assalomu alaykum, <b>{reset_code.user.username}</b>!\n'
-		f'Hisobingiz (<code>{reset_code.email}</code>) parolini almashtirish uchun 6 xonali tasdiqlash kodingiz:\n\n'
+		f'Assalomu alaykum, <b>{html.escape(reset_code.user.username)}</b>!\n'
+		f'Hisobingiz (<code>{html.escape(reset_code.email)}</code>) parolini almashtirish uchun 6 xonali tasdiqlash kodingiz:\n\n'
 		f'👉 <code>{reset_code.raw_code}</code> 👈\n\n'
 		'⏱ Ushbu kod <b>10 daqiqa</b> davomida amal qiladi.\n'
 		'Agar siz ushbu amalni bajarmagan bo‘lsangiz, xabarga e’tibor bermang.'
@@ -642,52 +710,36 @@ def password_reset_request_view(request):
 		initial_email = request.GET.get('email')
 
 	if request.method == 'POST':
+		if _is_rate_limited(request, 'pwd_reset_req', limit=5, window_seconds=600):
+			messages.error(request, "Juda ko'p so'rov yuborildi. Birozdan keyin qayta urinib ko'ring.")
+			return redirect('password_reset_request')
+
 		form = PasswordResetRequestForm(request.POST)
 		if form.is_valid():
 			email = form.cleaned_data['email']
 			user = User.objects.filter(email__iexact=email, is_active=True).first()
 			if user:
-				reset_code = PasswordResetCode.create_for_user(user, email=email)
-				backend_name = str(getattr(settings, 'EMAIL_BACKEND', ''))
-				is_live_smtp = 'smtp.EmailBackend' in backend_name
-				email_sent = False
-				send_err = None
+				recent_count = PasswordResetCode.objects.filter(
+					user=user,
+					created_at__gte=timezone.now() - timedelta(hours=1),
+				).count()
+				if recent_count < 5:
+					reset_code = PasswordResetCode.create_for_user(user, email=email)
+					try:
+						send_password_reset_code_email(reset_code)
+					except Exception:
+						logger.exception("Parol tiklash kodi emailinga yuborilmadi: %s", reset_code.email)
 
-				try:
-					email_sent = send_password_reset_code_email(reset_code) > 0
-				except Exception as e:
-					send_err = str(e)
-					logger.exception("Parol tiklash kodi emailinga yuborilmadi: %s", reset_code.email)
+					tg_sent, tg_err = send_password_reset_code_telegram(reset_code)
+					if not tg_sent:
+						logger.info("Parol tiklash kodi Telegramga yuborilmadi: %s", tg_err)
 
-				tg_sent, tg_err = send_password_reset_code_telegram(reset_code)
-				if not tg_sent:
-					logger.warning("Parol tiklash kodi Telegramga yuborilmadi: %s", tg_err)
-
-				request.session['password_reset_email'] = email
-
-				# Inform the user clearly where the code went
-				if email_sent and is_live_smtp and tg_sent:
-					messages.success(
-						request,
-						f"{email} pochtangizga va Telegramingizga 6 xonali tasdiqlash kodi yuborildi. Kod 10 daqiqa davomida amal qiladi."
-					)
-				elif email_sent and is_live_smtp:
-					messages.success(
-						request,
-						f"{email} pochtangizga 6 xonali tasdiqlash kodi yuborildi. Kod 10 daqiqa davomida amal qiladi."
-					)
-				elif tg_sent:
-					messages.success(
-						request,
-						f"Telegramingizga 6 xonali tasdiqlash kodi yuborildi! Kod 10 daqiqa amal qiladi."
-					)
-				else:
-					messages.error(
-						request,
-						"Tasdiqlash kodini yuborib bo'lmadi. Email va Telegram sozlamalarini tekshirib, qayta urinib ko'ring."
-					)
-
-				return redirect('password_reset_confirm')
+			request.session['password_reset_email'] = email
+			messages.success(
+				request,
+				"Agar ushbu elektron pochta tizimda mavjud bo'lsa, 6 xonali tasdiqlash kodi yuborildi. Kod 10 daqiqa amal qiladi."
+			)
+			return redirect('password_reset_confirm')
 	else:
 		form = PasswordResetRequestForm(initial={'email': initial_email})
 
@@ -697,7 +749,7 @@ def password_reset_request_view(request):
 
 
 def password_reset_confirm_view(request):
-	email = request.session.get('password_reset_email') or request.GET.get('email')
+	email = request.session.get('password_reset_email')
 	if not email and request.user.is_authenticated and request.user.email:
 		email = request.user.email
 
@@ -706,16 +758,26 @@ def password_reset_confirm_view(request):
 		return redirect('password_reset_request')
 
 	user = User.objects.filter(email__iexact=email, is_active=True).first()
-	if not user:
-		messages.error(request, 'Ushbu elektron pochtaga ega faol foydalanuvchi topilmadi.')
-		return redirect('password_reset_request')
-
-	latest_code = PasswordResetCode.objects.filter(user=user, is_used=False).order_by('-created_at').first()
+	latest_code = (
+		PasswordResetCode.objects.filter(user=user, is_used=False).order_by('-created_at').first()
+		if user else None
+	)
 	seconds_remaining = 0
 	if latest_code and not latest_code.is_expired():
 		seconds_remaining = max(0, int((latest_code.expires_at - timezone.now()).total_seconds()))
 
 	if request.method == 'POST':
+		if not user:
+			messages.error(request, 'Tasdiqlash kodi noto‘g‘ri yoki muddati tugagan.')
+			return redirect('password_reset_request')
+
+		attempts_key = f'pwd_reset_attempts:{email.lower()}'
+		attempts = cache.get(attempts_key, 0)
+		if attempts >= 5:
+			PasswordResetCode.objects.filter(user=user, is_used=False).update(is_used=True)
+			messages.error(request, 'Juda ko‘p noto‘g‘ri urinish. Yangi kod so‘rang.')
+			return redirect('password_reset_request')
+
 		form = PasswordResetConfirmForm(user, request.POST)
 		if form.is_valid():
 			new_password = form.cleaned_data['new_password1']
@@ -724,12 +786,20 @@ def password_reset_confirm_view(request):
 
 			form.reset_code_obj.is_used = True
 			form.reset_code_obj.save(update_fields=['is_used'])
+			cache.delete(attempts_key)
 
 			if 'password_reset_email' in request.session:
 				del request.session['password_reset_email']
 
 			messages.success(request, 'Parolingiz muvaffaqiyatli almashtirildi! Yangi parol bilan tizimga kiring.')
 			return redirect('login')
+		else:
+			if 'code' in form.errors:
+				cache.set(attempts_key, attempts + 1, timeout=600)
+				if attempts + 1 >= 5:
+					PasswordResetCode.objects.filter(user=user, is_used=False).update(is_used=True)
+					messages.error(request, 'Juda ko‘p noto‘g‘ri urinish. Yangi kod so‘rang.')
+					return redirect('password_reset_request')
 	else:
 		form = PasswordResetConfirmForm(user)
 
@@ -740,8 +810,13 @@ def password_reset_confirm_view(request):
 	})
 
 
+@require_POST
 def password_reset_resend_view(request):
-	email = request.session.get('password_reset_email') or request.GET.get('email')
+	if _is_rate_limited(request, 'pwd_reset_resend', limit=5, window_seconds=600):
+		messages.error(request, "Juda ko'p so'rov yuborildi. Birozdan keyin qayta urinib ko'ring.")
+		return redirect('password_reset_confirm')
+
+	email = request.session.get('password_reset_email')
 	if not email and request.user.is_authenticated and request.user.email:
 		email = request.user.email
 
@@ -750,44 +825,31 @@ def password_reset_resend_view(request):
 		return redirect('password_reset_request')
 
 	user = User.objects.filter(email__iexact=email, is_active=True).first()
-	if not user:
-		messages.error(request, 'Foydalanuvchi topilmadi.')
-		return redirect('password_reset_request')
+	if user:
+		last_code = PasswordResetCode.objects.filter(user=user).order_by('-created_at').first()
+		if last_code and (timezone.now() - last_code.created_at).total_seconds() < 30:
+			remaining_wait = 30 - int((timezone.now() - last_code.created_at).total_seconds())
+			messages.warning(request, f'Yangi kod yuborish uchun yana {remaining_wait} soniya kuting.')
+			return redirect('password_reset_confirm')
 
-	# Rate limiting: wait at least 30 seconds
-	last_code = PasswordResetCode.objects.filter(user=user).order_by('-created_at').first()
-	if last_code and (timezone.now() - last_code.created_at).total_seconds() < 30:
-		remaining_wait = 30 - int((timezone.now() - last_code.created_at).total_seconds())
-		messages.warning(request, f'Yangi kod yuborish uchun yana {remaining_wait} soniya kuting.')
-		return redirect('password_reset_confirm')
+		recent_count = PasswordResetCode.objects.filter(
+			user=user,
+			created_at__gte=timezone.now() - timedelta(hours=1),
+		).count()
+		if recent_count < 5:
+			reset_code = PasswordResetCode.create_for_user(user, email=email)
+			cache.delete(f'pwd_reset_attempts:{email.lower()}')
+			try:
+				send_password_reset_code_email(reset_code)
+			except Exception:
+				logger.exception("Parol tiklash kodini qayta emailinga yuborib bo'lmadi: %s", reset_code.email)
 
-	reset_code = PasswordResetCode.create_for_user(user, email=email)
-	backend_name = str(getattr(settings, 'EMAIL_BACKEND', ''))
-	is_live_smtp = 'smtp.EmailBackend' in backend_name
-	email_sent = False
-	send_err = None
-
-	try:
-		email_sent = send_password_reset_code_email(reset_code) > 0
-	except Exception as e:
-		send_err = str(e)
-		logger.exception("Parol tiklash kodini qayta emailinga yuborib bo'lmadi: %s", reset_code.email)
-
-	tg_sent, tg_err = send_password_reset_code_telegram(reset_code)
-	if not tg_sent:
-		logger.warning("Parol tiklash kodini qayta Telegramga yuborib bo'lmadi: %s", tg_err)
+			tg_sent, tg_err = send_password_reset_code_telegram(reset_code)
+			if not tg_sent:
+				logger.info("Parol tiklash kodini qayta Telegramga yuborib bo'lmadi: %s", tg_err)
 
 	request.session['password_reset_email'] = email
-
-	if email_sent and is_live_smtp and tg_sent:
-		messages.success(request, 'Yangi 6 xonali tasdiqlash kodi emailingizga va Telegramingizga yuborildi (10 daqiqa amal qiladi).')
-	elif tg_sent:
-		messages.success(request, 'Yangi 6 xonali tasdiqlash kodi Telegramingizga yuborildi (10 daqiqa amal qiladi).')
-	elif email_sent and is_live_smtp:
-		messages.success(request, 'Yangi 6 xonali tasdiqlash kodi Gmail pochtangizga yuborildi (10 daqiqa amal qiladi).')
-	else:
-		messages.warning(request, 'Tasdiqlash kodini yuborib bo‘lmadi. Xatolikni tekshirib, qayta urinib ko‘ring.')
-
+	messages.success(request, 'Agar ushbu elektron pochta tizimda mavjud bo‘lsa, yangi 6 xonali tasdiqlash kodi yuborildi (10 daqiqa amal qiladi).')
 	return redirect('password_reset_confirm')
 
 

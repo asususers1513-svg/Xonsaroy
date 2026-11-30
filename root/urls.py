@@ -24,6 +24,7 @@ urlpatterns = [
     path('contact/submit/', contact_submit, name='contact_submit'),
     path('apartments/reserve/', apartment_reservation_request_view, name='apartment_reservation_request'),
     path('apartments/reserve/verify/', apartment_reservation_confirm_view, name='apartment_reservation_confirm'),
+    path('api/apartments/<int:pk>/', apartment_detail_api, name='apartment_detail_api'),
     path('password-reset/', password_reset_request_view, name='password_reset_request'),
     path('password-reset/verify/', password_reset_confirm_view, name='password_reset_confirm'),
     path('password-reset/resend/', password_reset_resend_view, name='password_reset_resend'),

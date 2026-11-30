@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from django.core import mail
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.contrib.auth.hashers import check_password
 from django.core.management import call_command
@@ -21,6 +22,7 @@ from app.management.commands.runbot import TelegramBot
 
 class PasswordResetDeliveryTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.user = User.objects.create_user(
             username='reset-user',
             email='reset@example.com',
@@ -155,6 +157,7 @@ class TelegramFeatureTests(TestCase):
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
 class RequirementsModelAndFilterTests(TestCase):
     def setUp(self):
+        cache.clear()
         # 1 & 2. Create Category and Custom User
         self.cat1 = Category.objects.create(name='Turar joy majmuasi')
         self.cat2 = Category.objects.create(name='Biznes binosi')
@@ -201,8 +204,9 @@ class RequirementsModelAndFilterTests(TestCase):
         })
         self.assertEqual(response.status_code, 302)
 
-        # Logout test
-        response = self.client.get(reverse('logout'))
+        # Logout test (POST required)
+        self.assertEqual(self.client.get(reverse('logout')).status_code, 405)
+        response = self.client.post(reverse('logout'))
         self.assertEqual(response.status_code, 302)
 
     def test_apartment_filters(self):
@@ -259,7 +263,7 @@ class RequirementsModelAndFilterTests(TestCase):
         self.assertEqual(response.status_code, 200)
         reservation_id = response.json()['reservation_id']
         self.apt1.refresh_from_db()
-        self.assertEqual(self.apt1.availability, Apartment.Availability.RESERVED)
+        self.assertEqual(self.apt1.availability, Apartment.Availability.AVAILABLE)
         self.assertEqual(len(mail.outbox), 1)
         code = re.search(r'\b\d{6}\b', mail.outbox[0].body).group()
 
