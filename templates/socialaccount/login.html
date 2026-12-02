@@ -1,0 +1,23 @@
+{% extends "account/base_auth.html" %}
+
+{% block title %}{% if process == "connect" %}Hisobni ulash{% else %}Google orqali kirish{% endif %}{% endblock %}
+
+{% block content %}
+    <span class="auth-eyebrow">XON SAROY HISOBI</span>
+    {% if process == "connect" %}
+        <h1>Hisobni ulash</h1>
+        <p class="auth-intro">{{ provider.name }} hisobini Xon Saroy profilingizga ulashni tasdiqlang.</p>
+    {% else %}
+        <h1>{{ provider.name }} orqali kirish</h1>
+        <p class="auth-intro">{{ provider.name }} hisobingiz orqali Xon Saroy tizimiga xavfsiz kirishni davom ettiring.</p>
+    {% endif %}
+
+    <form class="auth-form" method="post">
+        {% csrf_token %}
+        <button class="auth-submit" type="submit">Davom etish</button>
+    </form>
+
+    <p class="auth-switch">
+        <a href="{% url 'account_login' %}">Boshqa usul bilan kirish</a>
+    </p>
+{% endblock %}

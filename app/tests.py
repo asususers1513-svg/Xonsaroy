@@ -12,8 +12,10 @@ from django.contrib.auth.hashers import check_password
 from django.core.management import call_command
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, RequestFactory, override_settings
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
+from types import SimpleNamespace
 from app.models import User, Category, Home, Apartment, ApartmentReservation, BotUser, PasswordResetCode, SalesOffice
 from app.admin import ApartmentReservationAdmin, PasswordResetCodeAdmin
 from app.forms import PasswordResetConfirmForm
@@ -98,6 +100,20 @@ class AdminAuditRegressionTests(TestCase):
     def test_password_reset_code_admin_does_not_expose_or_search_codes(self):
         self.assertNotIn('code', PasswordResetCodeAdmin.list_display)
         self.assertNotIn('code', PasswordResetCodeAdmin.search_fields)
+
+
+class SocialAccountTemplateTests(TestCase):
+    def test_google_confirmation_uses_site_auth_layout_and_post_form(self):
+        response_html = render_to_string(
+            'socialaccount/login.html',
+            {'provider': SimpleNamespace(name='Google'), 'process': 'login'},
+            request=RequestFactory().get('/accounts/google/login/'),
+        )
+        self.assertIn('auth-body', response_html)
+        self.assertIn('Google orqali kirish', response_html)
+        self.assertIn('method="post"', response_html)
+        self.assertIn('csrfmiddlewaretoken', response_html)
+        self.assertIn('Davom etish', response_html)
 
 
 class TelegramFeatureTests(TestCase):
